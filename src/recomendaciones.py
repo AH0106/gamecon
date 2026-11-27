@@ -59,19 +59,22 @@ def obtener_perfil_asistente(asistente_id: str):
     return asistente, gustos_totales
 
 
-def recomendar_stands(asistente_id: str, top_n: int = 5):
-    asistente, gustos_usuario = obtener_perfil_asistente(asistente_id)
-    if not asistente:
-        return None
-
-    if not gustos_usuario:
+def recomendar_por_tags(tags: list, dominio: str = None, top_n: int = 10):
+    """Recomienda stands usando ranking TF-IDF sobre cualquier lista de tags."""
+    if not tags:
         return []
 
-    pesos = calcular_idf(gustos_usuario)   # pesos[i] corresponde a gustos_usuario[i]
-    comunes = {"$setIntersection": ["$tags", gustos_usuario]}
+    gustos = sorted(set(tags))
+    pesos = calcular_idf(gustos)
+    comunes = {"$setIntersection": ["$tags", gustos]}
+
+    match_cond = {"tags": {"$in": gustos}}
+    if dominio and dominio not in ("Todos", "todos"):
+        dom_map = {"Juegos": "juego", "Anime": "anime", "Comics/Manga": "manga_comic"}
+        match_cond["dominio"] = dom_map.get(dominio, dominio.lower())
 
     pipeline = [
-        {"$match": {"tags": {"$in": gustos_usuario}}},          # usa el índice idx_tags
+        {"$match": match_cond},
         {"$project": {
             "nombre": 1,
             "dominio": 1,
@@ -79,13 +82,11 @@ def recomendar_stands(asistente_id: str, top_n: int = 5):
             "tags": 1,
             "tags_coincidentes": comunes,
             "coincidencias": {"$size": comunes},
-            # puntaje = (suma del idf de los tags en común) / raíz(n° de tags del stand)
-            # El divisor evita que un estudio con 60 tags gane siempre solo por ser grande.
             "puntaje": {"$divide": [
                 {"$sum": {"$map": {
                     "input": comunes,
                     "as": "t",
-                    "in": {"$arrayElemAt": [pesos, {"$indexOfArray": [gustos_usuario, "$$t"]}]}
+                    "in": {"$arrayElemAt": [pesos, {"$indexOfArray": [gustos, "$$t"]}]}
                 }}},
                 {"$sqrt": {"$size": "$tags"}}
             ]}
@@ -94,6 +95,17 @@ def recomendar_stands(asistente_id: str, top_n: int = 5):
         {"$limit": top_n}
     ]
     return list(db.stands.aggregate(pipeline))
+
+
+def recomendar_stands(asistente_id: str, top_n: int = 5):
+    asistente, gustos_usuario = obtener_perfil_asistente(asistente_id)
+    if not asistente:
+        return None
+
+    if not gustos_usuario:
+        return []
+
+    return recomendar_por_tags(gustos_usuario, top_n=top_n)
 
 
 def modo_interactivo():

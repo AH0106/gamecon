@@ -6,9 +6,9 @@ import os
 RAIZ = Path(__file__).resolve().parent.parent
 load_dotenv(RAIZ / ".env")
 
-DEFAULT_URI = "mongodb+srv://cristobalcastro1_db_user:1234@cluster0.towey3r.mongodb.net/GameCon?retryWrites=true&w=majority"
+DEFAULT_URI = "mongodb+srv://cristobalcastro1_db_user:1234@cluster0.towey3r.mongodb.net/bdgamecon?retryWrites=true&w=majority"
 client = MongoClient(os.getenv("MONGO_URI", DEFAULT_URI))
-db = client[os.getenv("MONGO_DB", "GameCon")]
+db = client[os.getenv("MONGO_DB", "bdgamecon")]
 
 PESOS = {"favorito": 2, "visita": 1, "asistencia": 1}
 

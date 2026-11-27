@@ -9,6 +9,9 @@ skills/system/run-workflow
 .env
 *.env
 user.env
+*plan*.md
+walkthrough*.md
+*.log
 venv/
 .venv/
 __pycache__/

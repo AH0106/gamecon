@@ -1,0 +1,8 @@
+venv/
+.venv/
+datos/
+__pycache__/
+.git/
+*.gz
+*.zip
+*.csv

@@ -14,7 +14,7 @@ MONGO_URI = os.getenv("MONGO_URI", DEFAULT_URI)
 MONGO_DB = os.getenv("MONGO_DB", "bdgamecon")
 
 sys.path.append(str(RAIZ / "src"))
-from recomendaciones import recomendar_stands, obtener_perfil_asistente
+from recomendaciones import recomendar_stands, obtener_perfil_asistente, recomendar_por_tags
 
 # Configuración de Streamlit
 st.set_page_config(page_title="GAMECON · Buscador de Stands", page_icon="🎮", layout="wide")
@@ -35,7 +35,7 @@ except Exception as e:
     error_msg = str(e)
 
 
-# --- BARRA LATERAL ---
+# Barra lateral
 st.sidebar.title("🎮 GAMECON 2026")
 st.sidebar.caption("Buscador y Recomendador de Stands")
 
@@ -62,7 +62,7 @@ st.sidebar.divider()
 modo = st.sidebar.radio("Modo de búsqueda:", ["🔍 Buscar por Tags", "👤 Recomendador por Asistente"])
 
 
-# --- VISTA 1: BÚSQUEDA DIRECTA POR TAGS ---
+# Vista 1: Busqueda directa por tags
 if modo == "🔍 Buscar por Tags":
     st.title("🔍 Buscador de Stands por Tags")
     st.caption("Ingresa o selecciona tags de interés para encontrar stands en la feria.")
@@ -84,32 +84,10 @@ if modo == "🔍 Buscar por Tags":
     if not tags_seleccionados:
         st.info("👆 Selecciona al menos un tag arriba para buscar stands.")
     else:
-        # Pipeline de agregación en MongoDB
-        match_query = {"tags": {"$in": tags_seleccionados}}
-        if dominio_filtro == "Juegos":
-            match_query["dominio"] = "juego"
-        elif dominio_filtro == "Anime":
-            match_query["dominio"] = "anime"
-        elif dominio_filtro == "Comics/Manga":
-            match_query["dominio"] = "manga_comic"
+        # Búsqueda con ranking TF-IDF desde recomendaciones.py
+        resultados = recomendar_por_tags(tags_seleccionados, dominio=dominio_filtro, top_n=top_k)
 
-        pipeline = [
-            {"$match": match_query},
-            {"$project": {
-                "nombre": 1,
-                "dominio": 1,
-                "ubicacion": 1,
-                "tags": 1,
-                "tags_coincidentes": {"$setIntersection": ["$tags", tags_seleccionados]},
-                "coincidencias": {"$size": {"$setIntersection": ["$tags", tags_seleccionados]}}
-            }},
-            {"$sort": {"coincidencias": -1, "nombre": 1}},
-            {"$limit": top_k}
-        ]
-
-        resultados = list(db.stands.aggregate(pipeline))
-
-        st.subheader(f"Resultados encontrados ({len(resultados)})")
+        st.subheader(f"Resultados encontrados con ranking TF-IDF ({len(resultados)})")
 
         if not resultados:
             st.warning("No hay stands que coincidan con esos tags y filtro.")
@@ -120,10 +98,12 @@ if modo == "🔍 Buscar por Tags":
                 coincidencias = st_doc.get("coincidencias", 0)
                 matched = st_doc.get("tags_coincidentes", [])
                 todos_tags = st_doc.get("tags", [])
+                score = st_doc.get("puntaje", 0)
 
                 with st.container():
                     st.markdown(f"### {i}. {icono} {st_doc['nombre']}")
-                    st.write(f"📍 **{st_doc.get('ubicacion', 'Sin ubicación')}** · *Dominio:* {dominio.upper()} · **Coincidencias:** `{coincidencias}`")
+                    st.write(f"📍 **{st_doc.get('ubicacion', 'Sin ubicación')}** · *Dominio:* {dominio.upper()} · "
+                             f"**Puntaje TF-IDF:** `{score:.2f}` · **Coincidencias:** `{coincidencias}`")
 
                     # Mostrar tags resaltando los coincidentes
                     tags_html = " ".join([
@@ -134,7 +114,7 @@ if modo == "🔍 Buscar por Tags":
                     st.divider()
 
 
-# --- VISTA 2: RECOMENDADOR POR ASISTENTE ---
+# Vista 2: Recomendador por asistente
 else:
     st.title("👤 Recomendador de Asistentes")
 

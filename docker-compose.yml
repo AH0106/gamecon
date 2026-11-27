@@ -1,0 +1,181 @@
+services:
+  # Spark Master y Workers
+  spark-master:
+    image: apache/spark:3.5.9-python3
+    container_name: gamecon-spark-master
+    command: /opt/spark/bin/spark-class org.apache.spark.deploy.master.Master -h 0.0.0.0
+    ports:
+      - "8080:8080"   # Spark Web UI
+      - "7077:7077"   # Spark Master Port
+    volumes:
+      - ./src:/app
+      - ./datos:/datos
+    networks:
+      - gamecon-net
+
+  spark-worker-1:
+    image: apache/spark:3.5.9-python3
+    container_name: gamecon-spark-worker-1
+    command: /opt/spark/bin/spark-class org.apache.spark.deploy.worker.Worker spark://spark-master:7077
+    depends_on:
+      - spark-master
+    volumes:
+      - ./src:/app
+      - ./datos:/datos
+    networks:
+      - gamecon-net
+
+  spark-worker-2:
+    image: apache/spark:3.5.9-python3
+    container_name: gamecon-spark-worker-2
+    command: /opt/spark/bin/spark-class org.apache.spark.deploy.worker.Worker spark://spark-master:7077
+    depends_on:
+      - spark-master
+    volumes:
+      - ./src:/app
+      - ./datos:/datos
+    networks:
+      - gamecon-net
+
+  spark-worker-3:
+    image: apache/spark:3.5.9-python3
+    container_name: gamecon-spark-worker-3
+    command: /opt/spark/bin/spark-class org.apache.spark.deploy.worker.Worker spark://spark-master:7077
+    depends_on:
+      - spark-master
+    volumes:
+      - ./src:/app
+      - ./datos:/datos
+    networks:
+      - gamecon-net
+
+  spark-worker-4:
+    image: apache/spark:3.5.9-python3
+    container_name: gamecon-spark-worker-4
+    command: /opt/spark/bin/spark-class org.apache.spark.deploy.worker.Worker spark://spark-master:7077
+    depends_on:
+      - spark-master
+    volumes:
+      - ./src:/app
+      - ./datos:/datos
+    networks:
+      - gamecon-net
+
+  spark-worker-5:
+    image: apache/spark:3.5.9-python3
+    container_name: gamecon-spark-worker-5
+    command: /opt/spark/bin/spark-class org.apache.spark.deploy.worker.Worker spark://spark-master:7077
+    depends_on:
+      - spark-master
+    volumes:
+      - ./src:/app
+      - ./datos:/datos
+    networks:
+      - gamecon-net
+
+  # Mongo Replica Set (5 nodos)
+  mongo1:
+    image: mongo:latest
+    container_name: gamecon-mongo1
+    command: ["mongod", "--replSet", "rs0", "--bind_ip_all", "--port", "27017"]
+    ports:
+      - "27017:27017"
+    networks:
+      - gamecon-net
+
+  mongo2:
+    image: mongo:latest
+    container_name: gamecon-mongo2
+    command: ["mongod", "--replSet", "rs0", "--bind_ip_all", "--port", "27017"]
+    ports:
+      - "27018:27017"
+    networks:
+      - gamecon-net
+
+  mongo3:
+    image: mongo:latest
+    container_name: gamecon-mongo3
+    command: ["mongod", "--replSet", "rs0", "--bind_ip_all", "--port", "27017"]
+    ports:
+      - "27019:27017"
+    networks:
+      - gamecon-net
+
+  mongo4:
+    image: mongo:latest
+    container_name: gamecon-mongo4
+    command: ["mongod", "--replSet", "rs0", "--bind_ip_all", "--port", "27017"]
+    ports:
+      - "27020:27017"
+    networks:
+      - gamecon-net
+
+  mongo5:
+    image: mongo:latest
+    container_name: gamecon-mongo5
+    command: ["mongod", "--replSet", "rs0", "--bind_ip_all", "--port", "27017"]
+    ports:
+      - "27021:27017"
+    networks:
+      - gamecon-net
+
+  # Inicializador automático del Replica Set de 5 nodos
+  mongo-init:
+    image: mongo:latest
+    container_name: gamecon-mongo-init
+    depends_on:
+      - mongo1
+      - mongo2
+      - mongo3
+      - mongo4
+      - mongo5
+    networks:
+      - gamecon-net
+    entrypoint: >
+      bash -c "
+        echo 'Esperando que mongo1 esté listo...'
+        until mongosh --host mongo1:27017 --eval 'db.runCommand({ping: 1})' > /dev/null 2>&1; do
+          sleep 1
+        done
+
+        echo 'Inicializando Replica Set rs0 con 5 nodos...'
+        mongosh --host mongo1:27017 --eval '
+          try {
+            rs.status();
+            print(\"Replica set ya iniciado.\");
+          } catch(e) {
+            rs.initiate({
+              _id: \"rs0\",
+              members: [
+                { _id: 0, host: \"mongo1:27017\", priority: 2 },
+                { _id: 1, host: \"mongo2:27017\", priority: 1 },
+                { _id: 2, host: \"mongo3:27017\", priority: 1 },
+                { _id: 3, host: \"mongo4:27017\", priority: 1 },
+                { _id: 4, host: \"mongo5:27017\", priority: 1 }
+              ]
+            });
+            print(\"Replica Set rs0 creado exitosamente con 5 miembros.\");
+          }
+        '
+      "
+
+  # Frontend Streamlit
+  streamlit:
+    build: .
+    container_name: gamecon-streamlit
+    ports:
+      - "8501:8501"
+    volumes:
+      - .:/app
+    environment:
+      - MONGO_URI=mongodb+srv://cristobalcastro1_db_user:1234@cluster0.towey3r.mongodb.net/bdgamecon?retryWrites=true&w=majority
+      - MONGO_DB=bdgamecon
+    depends_on:
+      - spark-master
+      - mongo1
+    networks:
+      - gamecon-net
+
+networks:
+  gamecon-net:
+    driver: bridge
