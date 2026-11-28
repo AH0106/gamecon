@@ -1,27 +1,21 @@
-from pymongo import MongoClient
-from dotenv import load_dotenv
-from pathlib import Path
+"""Motor de recomendación TF-IDF y perfiles de asistentes en MongoDB."""
 import math
-import os
+import sys
+from pathlib import Path
 
-try:
-    RAIZ = Path(__file__).resolve().parent.parent
-except NameError:
-    cwd = Path.cwd()
-    RAIZ = cwd.parent if cwd.name == "src" else cwd
+SRC_DIR = Path(__file__).resolve().parents[1]
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
 
-load_dotenv(RAIZ / ".env")
+from mongo.conexion import conectar_mongo  # noqa: E402
 
-DEFAULT_URI = "mongodb+srv://cristobalcastro1_db_user:1234@cluster0.towey3r.mongodb.net/GameCon?retryWrites=true&w=majority"
-client = MongoClient(os.getenv("MONGO_URI", DEFAULT_URI))
-db = client[os.getenv("MONGO_DB", "bdgamecon")]
+_, db = conectar_mongo()
 
 TOP_DEDUCIDOS = 5
 
 
 def calcular_idf(tags):
-    """idf(t) = ln(N / df_t): N = total de stands, df_t = stands que tienen el tag.
-    Un tag que tienen casi todos los stands pesa ~0; uno raro pesa mucho."""
+    """idf(t) = ln(N / df_t) para ponderar rareza de cada tag."""
     n = db.stands.estimated_document_count()
     frec = {t["_id"]: t["frecuencia"] for t in db.tags.find({"_id": {"$in": tags}})}
     return [math.log(n / frec[t]) if frec.get(t) else 0.0 for t in tags]
@@ -48,11 +42,7 @@ def obtener_perfil_asistente(asistente_id: str):
         return None, []
 
     declarados = asistente.get("intereses_declarados", []) or []
-    # Solo los TOP_DEDUCIDOS tags más representativos de sus interacciones (si no, un
-    # stand con 60 tags inunda el perfil y todo se vuelve "gusto" del asistente)
     ded = asistente.get("intereses_deducidos") or {}
-    # Se ordenan por conteo x idf (TF-IDF del perfil): un tag genérico como "action"
-    # se repite mucho pero pesa poco; uno raro y repetido define el gusto real.
     idf_ded = dict(zip(ded, calcular_idf(list(ded))))
     deducidos = sorted(ded, key=lambda t: -ded[t] * idf_ded[t])[:TOP_DEDUCIDOS]
     gustos_totales = sorted(set(declarados + deducidos))
@@ -101,28 +91,20 @@ def recomendar_stands(asistente_id: str, top_n: int = 5):
     asistente, gustos_usuario = obtener_perfil_asistente(asistente_id)
     if not asistente:
         return None
-
     if not gustos_usuario:
         return []
-
     return recomendar_por_tags(gustos_usuario, top_n=top_n)
 
 
 def modo_interactivo():
-    print("-" * 50)
-    print("Recomendador de Stands - GameCon")
-    print("Escriba 'salir' o 'q' para terminar.")
-    print("-" * 50)
-
+    print("Recomendador de Stands - GameCon (escribe 'salir' o 'q' para terminar)")
     while True:
         try:
             entrada = input("\nID del asistente: ").strip()
         except (KeyboardInterrupt, EOFError):
-            print("\nFin del programa.")
             break
 
         if not entrada or entrada.lower() in ("salir", "exit", "q"):
-            print("Fin del programa.")
             break
 
         asistente, gustos = obtener_perfil_asistente(entrada)
@@ -130,41 +112,15 @@ def modo_interactivo():
             print(f"Error: Asistente '{entrada}' no encontrado.")
             continue
 
-        declarados = asistente.get("intereses_declarados", []) or []
-        deducidos = [t for t in gustos if t not in declarados]
-
         print(f"\nAsistente: {asistente.get('nombre', 'Sin nombre')} ({asistente['_id']})")
-        print(f"Tags declarados: {', '.join(declarados) if declarados else 'Ninguno'}")
-        if deducidos:
-            print(f"Tags deducidos: {', '.join(deducidos)}")
         print(f"Tags a coincidir: {', '.join(gustos) if gustos else 'Sin tags'}")
-
         if not gustos:
-            print("Aviso: El asistente no tiene tags asociados.")
             continue
 
-        try:
-            top_str = input("Cantidad de recomendaciones [5]: ").strip()
-        except (KeyboardInterrupt, EOFError):
-            print("\nFin del programa.")
-            break
-
+        top_str = input("Cantidad de recomendaciones [5]: ").strip()
         top_n = int(top_str) if top_str.isdigit() and int(top_str) > 0 else 5
-        recomendaciones = recomendar_stands(asistente["_id"], top_n=top_n)
-
-        if not recomendaciones:
-            print("No se encontraron stands con coincidencias.")
-            continue
-
-        print(f"\nTop {len(recomendaciones)} Stands:")
-        for i, stand in enumerate(recomendaciones, 1):
-            coincidencias = stand.get("coincidencias", 0)
-            tags_matched = ", ".join(stand.get("tags_coincidentes", []))
-            ubicacion = stand.get("ubicacion", "Sin ubicacion")
-            dominio = stand.get("dominio", "General")
-
-            print(f"  {i}. {stand['nombre']} [{dominio}] ({ubicacion})")
-            print(f"     Puntaje IDF {stand.get('puntaje', 0):.2f} | Coincidencias ({coincidencias}): {tags_matched}")
+        for i, stand in enumerate(recomendar_stands(asistente["_id"], top_n=top_n) or [], 1):
+            print(f"  {i}. {stand['nombre']} [{stand.get('dominio')}] - IDF {stand.get('puntaje', 0):.2f}")
 
 
 if __name__ == "__main__":

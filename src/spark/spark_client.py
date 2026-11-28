@@ -61,7 +61,7 @@ def obtener_estado_spark(master_ui_url=None):
         }
 
 
-def buscar_en_spark(tags, dominio=None, top_n=10, pesos_tags=None):
+def buscar_en_spark(tags, dominio=None, top_n=10, pesos_tags=None, delay_ms=0):
     """Envía una búsqueda de similitud de coseno al Spark Driver."""
     url = f"{SPARK_DRIVER_URL.rstrip('/')}/buscar"
     payload = json.dumps({
@@ -69,6 +69,7 @@ def buscar_en_spark(tags, dominio=None, top_n=10, pesos_tags=None):
         "dominio": dominio,
         "top_n": top_n,
         "pesos_tags": pesos_tags or {},
+        "delay_ms": delay_ms,
     }).encode("utf-8")
 
     req = urllib.request.Request(
@@ -77,8 +78,9 @@ def buscar_en_spark(tags, dominio=None, top_n=10, pesos_tags=None):
         headers={"Content-Type": "application/json"},
         method="POST",
     )
+    timeout_http = max(20, int((delay_ms or 0) / 1000 * 8 + 20))
     try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
+        with urllib.request.urlopen(req, timeout=timeout_http) as resp:
             data = json.loads(resp.read().decode("utf-8"))
             return data.get("resultados", []), data.get("meta", {})
     except urllib.error.HTTPError as e:
@@ -90,3 +92,14 @@ def buscar_en_spark(tags, dominio=None, top_n=10, pesos_tags=None):
         raise SparkNoDisponibleError(msg) from e
     except Exception as e:
         raise SparkNoDisponibleError(f"No se pudo conectar con Spark Driver ({SPARK_DRIVER_URL}): {e}") from e
+
+
+def recargar_spark():
+    """Solicita a Spark Driver recargar el catálogo de stands desde MongoDB."""
+    url = f"{SPARK_DRIVER_URL.rstrip('/')}/reload"
+    req = urllib.request.Request(url, data=b"{}", headers={"Content-Type": "application/json"}, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except Exception as e:
+        raise SparkNoDisponibleError(f"No se pudo recargar el catálogo en Spark: {e}") from e

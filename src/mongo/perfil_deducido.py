@@ -1,14 +1,14 @@
-from pymongo import MongoClient
-from dotenv import load_dotenv
+"""Registro de interacciones y actualización del perfil deducido."""
+import sys
 from pathlib import Path
-import os
 
-RAIZ = Path(__file__).resolve().parent.parent
-load_dotenv(RAIZ / ".env")
+SRC_DIR = Path(__file__).resolve().parents[1]
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
 
-DEFAULT_URI = "mongodb+srv://cristobalcastro1_db_user:1234@cluster0.towey3r.mongodb.net/bdgamecon?retryWrites=true&w=majority"
-client = MongoClient(os.getenv("MONGO_URI", DEFAULT_URI))
-db = client[os.getenv("MONGO_DB", "bdgamecon")]
+from mongo.conexion import conectar_mongo  # noqa: E402
+
+_, db = conectar_mongo()
 
 PESOS = {"favorito": 2, "visita": 1, "asistencia": 1}
 
@@ -22,7 +22,6 @@ def registrar_interaccion(asistente_id, objetivo_id, tipo_interaccion, tags_obje
         "fecha": fecha,
     })
 
-    # Un solo update con todos los $inc (antes era un update_one por tag)
     peso = PESOS.get(tipo_interaccion, 1)
     incrementos = {f"intereses_deducidos.{tag}": peso for tag in tags_objetivo}
     if incrementos:

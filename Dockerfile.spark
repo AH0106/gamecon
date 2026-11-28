@@ -12,4 +12,4 @@ USER spark
 EXPOSE 8090
 
 ENTRYPOINT []
-CMD ["/bin/bash", "-c", "export PYTHONPATH=/opt/spark/python:$(echo /opt/spark/python/lib/py4j-*.zip) && exec python3 -u /app/spark_driver.py"]
+CMD ["/bin/bash", "-c", "export PYTHONPATH=/app:/opt/spark/python:$(echo /opt/spark/python/lib/py4j-*.zip) && exec python3 -u /app/spark/spark_driver.py"]

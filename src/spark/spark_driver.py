@@ -2,29 +2,25 @@
 import json
 import math
 import os
+import sys
 import threading
 import time
 from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from dotenv import load_dotenv
 from pymongo import MongoClient
 from pyspark.sql import SparkSession
 from pyspark.sql import functions as F
-from pyspark.sql.types import ArrayType, MapType, StringType, DoubleType, StructField, StructType
+from pyspark.sql.types import ArrayType, DoubleType, MapType, StringType, StructField, StructType
 
-APP_DIR = Path(__file__).resolve().parent
-RAIZ = APP_DIR.parent
-load_dotenv(APP_DIR / ".env")
-load_dotenv(RAIZ / ".env")
+SRC_DIR = Path(__file__).resolve().parents[1]
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
 
-# Fallback compatible si no existe .env en el entorno
-from recomendaciones import DEFAULT_URI  # noqa: E402
-from spark_client import obtener_estado_spark  # noqa: E402
+from mongo.conexion import MONGO_DB, MONGO_URI  # noqa: E402
+from spark.spark_client import obtener_estado_spark  # noqa: E402
 
-MONGO_URI = os.getenv("MONGO_URI") or DEFAULT_URI
-MONGO_DB = os.getenv("MONGO_DB", "bdgamecon")
 SPARK_MASTER_URL = os.getenv("SPARK_MASTER_URL", "spark://spark-master:7077")
 SPARK_MASTER_UI = os.getenv("SPARK_MASTER_UI", "http://spark-master:8080")
 PARTICIONES = int(os.getenv("SPARK_PARTICIONES", "12"))
@@ -120,11 +116,9 @@ class SparkCosineEngine:
         if self.stands_df is not None:
             self.stands_df.unpersist(blocking=False)
 
-        # Parallelize directo en N particiones sin shuffle (.repartition) para tolerar reinicios de workers
         rdd = self.spark.sparkContext.parallelize(filas, PARTICIONES)
         self.stands_df = self.spark.createDataFrame(rdd, schema)
 
-        # Esperar brevemente si los workers recien estan levantando al iniciar docker compose
         for _ in range(15):
             if consultar_master_ui()["alive_workers"] > 0:
                 break
@@ -135,8 +129,11 @@ class SparkCosineEngine:
 
     def recargar(self):
         with self._lock:
-            self._cargar_catalogo()
-            self.ready = True
+            if self.spark is None or self.spark.sparkContext._jsc.sc().isStopped():
+                self.inicializar()
+            else:
+                self._cargar_catalogo()
+                self.ready = True
         return {"ok": True, "total_stands": self.total_stands, "particiones": PARTICIONES}
 
     def ejecutores_activos(self):
@@ -149,7 +146,7 @@ class SparkCosineEngine:
         except Exception:
             return 0
 
-    def buscar(self, tags, dominio=None, top_n=10, pesos_tags=None):
+    def buscar(self, tags, dominio=None, top_n=10, pesos_tags=None, delay_ms=0):
         """Ejecuta similitud de coseno distribuida en los workers de Spark."""
         estado = consultar_master_ui()
         if estado["alive_workers"] == 0:
@@ -170,7 +167,7 @@ class SparkCosineEngine:
         if not tags:
             return [], {"elapsed_ms": 0.0, "particiones": PARTICIONES, "alive_workers": estado["alive_workers"]}
 
-        # Construir vector normalizado L2 de la consulta (TF * IDF)
+        delay_ms = max(0, int(delay_ms or 0))
         pesos_tags = pesos_tags or {}
         u_raw = {}
         for t in sorted(set(tags)):
@@ -210,11 +207,23 @@ class SparkCosineEngine:
             .select("_id", "nombre", "dominio", "ubicacion", "tags", "tags_coincidentes", "coincidencias", "puntaje")
         )
 
-        resultado = {"rows": None, "error": None}
+        resultado = {"rows": None, "error": None, "workers_particiones": []}
 
         def ejecutar():
             try:
                 self.spark.sparkContext.setJobGroup(job_group, "Cosine Search")
+                if delay_ms > 0:
+                    pausa_s = delay_ms / 1000.0
+
+                    def simular_en_worker(idx, _it):
+                        import socket
+                        import time as _time
+                        _time.sleep(pausa_s)
+                        yield (idx, socket.gethostname())
+
+                    info_w = self.stands_df.rdd.mapPartitionsWithIndex(simular_en_worker).collect()
+                    resultado["workers_particiones"] = sorted({host for _, host in info_w})
+
                 resultado["rows"] = [r.asDict(recursive=True) for r in df_scored.collect()]
             except Exception as exc:
                 resultado["error"] = exc
@@ -222,8 +231,8 @@ class SparkCosineEngine:
         hilo = threading.Thread(target=ejecutar, daemon=True)
         hilo.start()
 
-        # Vigilar que no queden 0 workers vivos mientras espera
-        deadline = time.monotonic() + QUERY_TIMEOUT_S
+        timeout_s = max(QUERY_TIMEOUT_S, (delay_ms / 1000.0) * 8 + 15)
+        deadline = time.monotonic() + timeout_s
         while hilo.is_alive():
             if time.monotonic() > deadline or consultar_master_ui()["alive_workers"] == 0:
                 self.spark.sparkContext.cancelJobGroup(job_group)
@@ -244,6 +253,7 @@ class SparkCosineEngine:
             "alive_workers": estado_final["alive_workers"],
             "total_workers": estado_final["total_workers"],
             "active_executors": self.ejecutores_activos(),
+            "workers_particiones": resultado["workers_particiones"],
         }
         return resultado["rows"] or [], meta
 
@@ -292,6 +302,7 @@ def create_handler(engine):
                         dominio=body.get("dominio"),
                         top_n=body.get("top_n", 10),
                         pesos_tags=body.get("pesos_tags"),
+                        delay_ms=body.get("delay_ms", 0),
                     )
                     self._send_json(200, {"resultados": rows, "meta": meta})
                 except RuntimeError as e:

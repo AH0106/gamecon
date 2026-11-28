@@ -1,16 +1,15 @@
-from pathlib import Path
+"""Descarga los datasets crudos (Kaggle y Goodreads) hacia datos/raw."""
 import os
 import shutil
 import urllib.request
-import kagglehub 
+from pathlib import Path
+import kagglehub
 
-
-# Determinar la raíz del proyecto de forma segura para Terminal y REPL
 try:
-    RAIZ = Path(__file__).resolve().parent.parent
+    RAIZ = Path(__file__).resolve().parents[2]
 except NameError:
     cwd = Path.cwd()
-    RAIZ = cwd.parent if cwd.name == "src" else cwd
+    RAIZ = cwd.parents[1] if cwd.parent.name == "src" else (cwd.parent if cwd.name == "src" else cwd)
 
 RAW = RAIZ / "datos" / "raw"
 RAW.mkdir(parents=True, exist_ok=True)
@@ -33,23 +32,19 @@ def descargar_kaggle():
                     print(f"Copiado a raw: {f}")
                 else:
                     print(f"Ya existe en raw: {f}")
-
-        # Elimina la carpeta de caché y su contenido
         shutil.rmtree(ruta, ignore_errors=True)
-        print(f"Caché eliminada: {ruta}")
+
 
 def descargar_goodreads():
-    nombre="goodreads_books_comics_graphic.json.gz"
-    destino = RAW/nombre
-
+    nombre = "goodreads_books_comics_graphic.json.gz"
+    destino = RAW / nombre
     if destino.exists():
-        print(f"ya se encuentra {nombre} en la carpeta")
+        print(f"Ya se encuentra {nombre} en raw.")
         return
 
-    url=f"https://mcauleylab.ucsd.edu/public_datasets/gdrive/goodreads/byGenre/goodreads_books_comics_graphic.json.gz"
+    url = "https://mcauleylab.ucsd.edu/public_datasets/gdrive/goodreads/byGenre/goodreads_books_comics_graphic.json.gz"
     with urllib.request.urlopen(url) as r, open(destino, "wb") as f:
         shutil.copyfileobj(r, f)
-
 
 
 if __name__ == "__main__":

@@ -1,15 +1,15 @@
+"""Compara el plan de ejecución de MongoDB con y sin índice multikey sobre tags."""
 import json
-import os
+import sys
 from pathlib import Path
-from dotenv import load_dotenv
-from pymongo import MongoClient
 
-RAIZ = Path(__file__).resolve().parent.parent
-load_dotenv(RAIZ / ".env")
+SRC_DIR = Path(__file__).resolve().parents[1]
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
 
-DEFAULT_URI = "mongodb+srv://cristobalcastro1_db_user:1234@cluster0.towey3r.mongodb.net/GameCon?retryWrites=true&w=majority"
-client = MongoClient(os.getenv("MONGO_URI", DEFAULT_URI))
-db = client[os.getenv("MONGO_DB", "GameCon")]
+from mongo.conexion import conectar_mongo  # noqa: E402
+
+_, db = conectar_mongo()
 
 CONSULTA = {"tags": {"$in": ["isekai", "mecha"]}}
 NOMBRE_INDICE = "idx_tags"
@@ -34,10 +34,10 @@ if __name__ == "__main__":
     if NOMBRE_INDICE in db.stands.index_information():
         db.stands.drop_index(NOMBRE_INDICE)
     antes = medir()
-    db.stands.create_index("tags", name=NOMBRE_INDICE)   # multikey: tags es un arreglo
+    db.stands.create_index("tags", name=NOMBRE_INDICE)
     despues = medir()
 
-    print(f"Consulta: {CONSULTA}   (colección stands: {total} documentos)\n")
+    print(f"Consulta: {CONSULTA} (colección stands: {total} documentos)\n")
     print(f"{'':20}{'SIN índice':>14}{'CON índice':>14}")
     for k in antes:
         print(f"{k:20}{str(antes[k]):>14}{str(despues[k]):>14}")

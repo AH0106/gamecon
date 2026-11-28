@@ -12,9 +12,15 @@ Sistema de recomendación de stands para convención de videojuegos, anime y có
   - 100 asistentes registrados con intereses declarados e interacciones registradas.
   - Índice multikey `idx_tags` sobre el campo `tags` para acelerar consultas.
 - **Motor de Recomendación (Similitud Coseno + TF-IDF en Spark):**
-  - El servicio `spark-driver` (`src/spark_driver.py`) precalcula vectores TF-IDF normalizados ($L_2$) en memoria distribuida y ejecuta el producto punto de coseno en Spark sobre 12 particiones repartidas entre los workers.
-  - Se mantiene también la versión de consulta directa en `src/recomendaciones.py` (MongoDB).
-- **Frontend Interactivo:** Streamlit (`app.py`), conectado en vivo al `spark-driver` (`:8090`), a Spark UI (`:8080`) y a MongoDB (`bdgamecon`).
+  - El servicio `spark-driver` (`src/spark/spark_driver.py`) precalcula vectores TF-IDF normalizados ($L_2$) en memoria distribuida y ejecuta el producto punto de coseno en Spark sobre 12 particiones repartidas entre los workers.
+  - Se mantiene también la versión de consulta directa en `src/mongo/recomendaciones.py` (MongoDB).
+- **Frontend Interactivo:** Streamlit (`app.py` + `src/streamlit_app/vistas.py`), conectado en vivo al `spark-driver` (`:8090`), a Spark UI (`:8080`) y a MongoDB (`bdgamecon`), con buscador por tags, recomendador por asistente, agenda de presentaciones y registro de asistentes/stands.
+- **Estructura de código ordenada (`src/`):**
+  - `src/extraccion/`: descarga de datasets y generación de asistentes/presentaciones.
+  - `src/limpieza/`: perfilado, limpieza y vocabulario de tags.
+  - `src/mongo/`: conexión compartida, carga ETL, índices, perfiles y recomendador base.
+  - `src/spark/`: `spark_driver.py`, `spark_client.py`, `spark_demo.py` y `test_spark_failover.py`.
+  - `src/streamlit_app/`: vistas modulares consumidas por `app.py`.
 - **Clúster Distribuido (Docker Compose):**
   - **Apache Spark 3.5:** 1 Master + **3 Workers** (`spark-worker-1` al `3`) + `spark-driver`.
   - **MongoDB Replica Set:** 5 nodos locales configurados en el replica set `rs0` con elección automática de primario.
@@ -57,13 +63,13 @@ sudo docker compose up -d --build
      - Muestra el listado de stands ordenados por **Puntaje TF-IDF**.
 
 2. **En el Código Fuente:**
-   - Archivo: `src/recomendaciones.py`
+   - Archivo: `src/spark/spark_driver.py` (Coseno TF-IDF en Spark) y `src/mongo/recomendaciones.py` (MongoDB).
    - Función `calcular_idf(tags)`: Calcula $\text{IDF}(t) = \ln(N / df_t)$ consultando la colección `stands` y `tags`.
    - Función `recomendar_por_tags(tags, dominio, top_n)`: Pipeline de agregación de MongoDB que proyecta los pesos calculados y computa el puntaje de similitud normalizado en la base de datos.
 
 3. **Modo Consola Interactivo:**
    ```bash
-   python src/recomendaciones.py
+   python src/mongo/recomendaciones.py
    ```
    Permite ingresar IDs como `ASIS_0001` o `1` y ver los puntajes y tags coincidentes en terminal.
 
@@ -91,9 +97,10 @@ sudo docker compose stop spark-worker-1 spark-worker-3
 - **Streamlit sigue en línea** (`0/3` workers en la barra lateral), pero **el buscador y recomendador muestran error** porque no quedan ejecutores de Spark disponibles para procesar el catálogo.
 - Al volver a levantar al menos uno (`sudo docker compose start spark-worker-1`), el buscador se recupera solo.
 
-*(Opcional) También puedes correr el script batch de demostración en consola:*
+*(Opcional) También puedes correr el script batch de demostración en consola o la prueba automatizada de failover:*
 ```bash
-sudo docker exec -it gamecon-spark-master /opt/spark/bin/spark-submit /app/spark_demo.py
+sudo docker exec -it gamecon-spark-master /opt/spark/bin/spark-submit /app/spark/spark_demo.py
+python3 src/spark/test_spark_failover.py
 ```
 
 ---
