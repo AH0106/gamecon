@@ -1,0 +1,15 @@
+FROM apache/spark:3.5.9-python3
+
+USER root
+
+RUN pip install --no-cache-dir pymongo python-dotenv dnspython
+
+ENV SPARK_HOME=/opt/spark
+WORKDIR /app
+
+USER spark
+
+EXPOSE 8090
+
+ENTRYPOINT []
+CMD ["/bin/bash", "-c", "export PYTHONPATH=/opt/spark/python:$(echo /opt/spark/python/lib/py4j-*.zip) && exec python3 -u /app/spark_driver.py"]

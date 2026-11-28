@@ -10,11 +10,12 @@ RAIZ = Path(__file__).resolve().parent
 load_dotenv(RAIZ / ".env")
 
 DEFAULT_URI = "mongodb+srv://cristobalcastro1_db_user:1234@cluster0.towey3r.mongodb.net/GameCon?retryWrites=true&w=majority"
-MONGO_URI = os.getenv("MONGO_URI", DEFAULT_URI)
+MONGO_URI = os.getenv("MONGO_URI") or DEFAULT_URI
 MONGO_DB = os.getenv("MONGO_DB", "bdgamecon")
 
 sys.path.append(str(RAIZ / "src"))
-from recomendaciones import recomendar_stands, obtener_perfil_asistente, recomendar_por_tags
+from recomendaciones import obtener_perfil_asistente
+from spark_client import SparkNoDisponibleError, buscar_en_spark, obtener_estado_spark
 
 # Configuración de Streamlit
 st.set_page_config(page_title="GAMECON · Buscador de Stands", page_icon="🎮", layout="wide")
@@ -35,44 +36,80 @@ except Exception as e:
     error_msg = str(e)
 
 
+@st.fragment(run_every=3)
+def panel_estado_spark():
+    """Actualiza el estado del clúster Spark cada 3 segundos sin recargar la página."""
+    estado = obtener_estado_spark()
+    st.caption("**Motor de Búsqueda (Apache Spark)**")
+    if not estado["online"]:
+        st.error("Spark Master fuera de línea", title="Spark Offline")
+        return
+
+    vivos = estado["alive_workers"]
+    prev_vivos = st.session_state.get("spark_prev_alive")
+    st.session_state["spark_prev_alive"] = vivos
+
+    total = max(estado["total_workers"], 3)
+    if vivos > 0:
+        st.success(f"Master: `{estado['master_status']}` · Workers: `{vivos}/{total}`")
+    else:
+        st.error(f"Master activo · Workers: `0/{total}`", title="Sin workers disponibles")
+
+    for i, w in enumerate(estado["workers"], 1):
+        icono = "🟢" if w["state"] == "ALIVE" else "🔴"
+        st.caption(f"{icono} Worker {i} (`{w['host']}`): **{w['state']}**")
+
+    # Si paso de 0 workers a >0 (o viceversa), refrescar la pagina para actualizar el buscador
+    if prev_vivos is not None and (prev_vivos == 0) != (vivos == 0):
+        st.rerun(scope="app")
+
+
+def mostrar_error_spark(err):
+    st.error(
+        f"{err}\n\nStreamlit sigue en línea, pero el buscador requiere al menos 1 worker de Spark activo.",
+        title="Buscador distribuido no disponible",
+    )
+    if st.button("🔄 Reintentar búsqueda"):
+        st.rerun()
+
+
 # Barra lateral
-st.sidebar.title("🎮 GAMECON 2026")
-st.sidebar.caption("Buscador y Recomendador de Stands")
+with st.sidebar:
+    st.title("🎮 GAMECON 2026")
+    st.caption("Buscador Distribuido en Spark + MongoDB")
 
-# Estado de MongoDB / Réplicas
-if mongo_ok:
-    st.sidebar.success(f"🟢 Conectado a `{MONGO_DB}`")
-    nodos = list(client.nodes)
-    if nodos:
-        st.sidebar.caption(f"**Host Activo:** `{nodos[0][0]}`")
-else:
-    st.sidebar.error("🔴 Error de conexión a MongoDB")
-    st.sidebar.code(error_msg)
-    st.stop()
+    if mongo_ok:
+        st.success(f"🟢 MongoDB: `{MONGO_DB}`")
+        nodos = list(client.nodes)
+        if nodos:
+            st.caption(f"**Host Activo:** `{nodos[0][0]}`")
+    else:
+        st.error("🔴 Error de conexión a MongoDB")
+        st.code(error_msg)
+        st.stop()
 
-# Métricas del catálogo
-total_stands = db.stands.count_documents({})
-st.sidebar.metric("Total Stands en BD", f"{total_stands:,}")
+    total_stands = db.stands.count_documents({})
+    st.metric("Total Stands en BD", f"{total_stands:,}")
 
-# Obtener lista de todos los tags disponibles en la BD
-tags_disponibles = sorted(t for t in db.stands.distinct("tags") if t)
+    st.divider()
+    panel_estado_spark()
 
-# Modo de búsqueda
-st.sidebar.divider()
-modo = st.sidebar.radio("Modo de búsqueda:", ["🔍 Buscar por Tags", "👤 Recomendador por Asistente"])
+    tags_disponibles = sorted(t for t in db.stands.distinct("tags") if t)
+
+    st.divider()
+    modo = st.radio("Modo de búsqueda:", ["🔍 Buscar por Tags", "👤 Recomendador por Asistente"])
 
 
-# Vista 1: Busqueda directa por tags
+# Vista 1: Busqueda directa por tags (Spark Coseno TF-IDF)
 if modo == "🔍 Buscar por Tags":
-    st.title("🔍 Buscador de Stands por Tags")
-    st.caption("Ingresa o selecciona tags de interés para encontrar stands en la feria.")
+    st.title("🔍 Buscador de Stands por Tags (Spark)")
+    st.caption("Calcula similitud de coseno TF-IDF distribuida en los workers de Apache Spark.")
 
-    # Barra de búsqueda con multiselect y texto libre
     default_tags = [t for t in ["action", "role-playing"] if t in tags_disponibles]
     tags_seleccionados = st.multiselect(
         "Elige uno o más tags:",
         options=tags_disponibles,
-        default=default_tags
+        default=default_tags,
     )
 
     col_filtro, col_limite = st.columns([2, 1])
@@ -84,37 +121,48 @@ if modo == "🔍 Buscar por Tags":
     if not tags_seleccionados:
         st.info("👆 Selecciona al menos un tag arriba para buscar stands.")
     else:
-        # Búsqueda con ranking TF-IDF desde recomendaciones.py
-        resultados = recomendar_por_tags(tags_seleccionados, dominio=dominio_filtro, top_n=top_k)
+        try:
+            resultados, meta = buscar_en_spark(
+                tags_seleccionados,
+                dominio=dominio_filtro,
+                top_n=top_k,
+            )
+            st.caption(
+                f"⚡ Spark Coseno TF-IDF · Tiempo: `{meta.get('elapsed_ms', 0)} ms` · "
+                f"Particiones: `{meta.get('particiones', 0)}` · "
+                f"Workers activos: `{meta.get('alive_workers', 0)}`"
+            )
+            st.subheader(f"Resultados encontrados ({len(resultados)})")
 
-        st.subheader(f"Resultados encontrados con ranking TF-IDF ({len(resultados)})")
+            if not resultados:
+                st.warning("No hay stands que coincidan con esos tags y filtro.")
+            else:
+                for i, st_doc in enumerate(resultados, 1):
+                    dominio = st_doc.get("dominio", "General")
+                    icono = "🎮" if dominio == "juego" else ("⛩️" if dominio == "anime" else "📚")
+                    coincidencias = st_doc.get("coincidencias", 0)
+                    matched = st_doc.get("tags_coincidentes", [])
+                    todos_tags = st_doc.get("tags", [])
+                    score = st_doc.get("puntaje", 0)
 
-        if not resultados:
-            st.warning("No hay stands que coincidan con esos tags y filtro.")
-        else:
-            for i, st_doc in enumerate(resultados, 1):
-                dominio = st_doc.get("dominio", "General")
-                icono = "🎮" if dominio == "juego" else ("⛩️" if dominio == "anime" else "📚")
-                coincidencias = st_doc.get("coincidencias", 0)
-                matched = st_doc.get("tags_coincidentes", [])
-                todos_tags = st_doc.get("tags", [])
-                score = st_doc.get("puntaje", 0)
+                    with st.container():
+                        st.markdown(f"### {i}. {icono} {st_doc['nombre']}")
+                        st.write(
+                            f"📍 **{st_doc.get('ubicacion', 'Sin ubicación')}** · *Dominio:* {dominio.upper()} · "
+                            f"**Similitud Coseno:** `{score:.3f}` · **Coincidencias:** `{coincidencias}`"
+                        )
 
-                with st.container():
-                    st.markdown(f"### {i}. {icono} {st_doc['nombre']}")
-                    st.write(f"📍 **{st_doc.get('ubicacion', 'Sin ubicación')}** · *Dominio:* {dominio.upper()} · "
-                             f"**Puntaje TF-IDF:** `{score:.2f}` · **Coincidencias:** `{coincidencias}`")
-
-                    # Mostrar tags resaltando los coincidentes
-                    tags_html = " ".join([
-                        f"**:green[`{t}`]**" if t in matched else f"`{t}`"
-                        for t in todos_tags
-                    ])
-                    st.write("Tags del stand: " + tags_html)
-                    st.divider()
+                        tags_html = " ".join(
+                            f"**:green[`{t}`]**" if t in matched else f"`{t}`"
+                            for t in todos_tags
+                        )
+                        st.write("Tags del stand: " + tags_html)
+                        st.divider()
+        except SparkNoDisponibleError as err:
+            mostrar_error_spark(err)
 
 
-# Vista 2: Recomendador por asistente
+# Vista 2: Recomendador por asistente (Perfil Mongo + Coseno en Spark)
 else:
     st.title("👤 Recomendador de Asistentes")
 
@@ -129,23 +177,32 @@ else:
         c1, c2 = st.columns(2)
         with c1:
             st.write("**Intereses Declarados:**")
-            st.write(" ".join([f"`{t}`" for t in asistente.get("intereses_declarados", [])]))
+            st.write(" ".join(f"`{t}`" for t in asistente.get("intereses_declarados", [])))
         with c2:
             st.write("**Intereses Deducidos:**")
             ded = asistente.get("intereses_deducidos", {})
             top_ded = sorted(ded.items(), key=lambda x: -x[1])[:8]
-            st.write(" ".join([f"`{t} (+{p})`" for t, p in top_ded]) if ded else "*Sin interacciones*")
+            st.write(" ".join(f"`{t} (+{p})`" for t, p in top_ded) if ded else "*Sin interacciones*")
 
         st.divider()
-        # Misma lógica que src/recomendaciones.py (perfil top-5 deducidos + ranking IDF)
         _, gustos = obtener_perfil_asistente(asistente_id)
         st.write("**Tags usados para recomendar:** " + " ".join(f"`{t}`" for t in gustos))
 
-        recs = recomendar_stands(asistente_id, top_n=5) or []
-        st.subheader("Top 5 Stands Recomendados:")
-        for j, r in enumerate(recs, 1):
-            dom = r.get("dominio", "General")
-            ico = "🎮" if dom == "juego" else ("⛩️" if dom == "anime" else "📚")
-            st.write(f"**{j}. {ico} {r['nombre']}** ({r.get('ubicacion')}) — "
-                     f"Puntaje IDF: `{r['puntaje']:.2f}` · Coincidencias: `{r['coincidencias']}` "
-                     f"({', '.join(r['tags_coincidentes'])})")
+        try:
+            recs, meta = buscar_en_spark(gustos, top_n=5)
+            st.caption(
+                f"⚡ Spark Coseno TF-IDF · Tiempo: `{meta.get('elapsed_ms', 0)} ms` · "
+                f"Particiones: `{meta.get('particiones', 0)}` · "
+                f"Workers activos: `{meta.get('alive_workers', 0)}`"
+            )
+            st.subheader("Top 5 Stands Recomendados:")
+            for j, r in enumerate(recs, 1):
+                dom = r.get("dominio", "General")
+                ico = "🎮" if dom == "juego" else ("⛩️" if dom == "anime" else "📚")
+                st.write(
+                    f"**{j}. {ico} {r['nombre']}** ({r.get('ubicacion')}) — "
+                    f"Coseno: `{r['puntaje']:.3f}` · Coincidencias: `{r['coincidencias']}` "
+                    f"({', '.join(r['tags_coincidentes'])})"
+                )
+        except SparkNoDisponibleError as err:
+            mostrar_error_spark(err)

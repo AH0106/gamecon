@@ -1,9 +1,11 @@
 services:
-  # Spark Master y Workers
+  # Spark Master y 3 Workers
   spark-master:
     image: apache/spark:3.5.9-python3
     container_name: gamecon-spark-master
     command: /opt/spark/bin/spark-class org.apache.spark.deploy.master.Master -h 0.0.0.0
+    environment:
+      - SPARK_MASTER_OPTS=-Dspark.worker.timeout=20
     ports:
       - "8080:8080"   # Spark Web UI
       - "7077:7077"   # Spark Master Port
@@ -17,6 +19,10 @@ services:
     image: apache/spark:3.5.9-python3
     container_name: gamecon-spark-worker-1
     command: /opt/spark/bin/spark-class org.apache.spark.deploy.worker.Worker spark://spark-master:7077
+    environment:
+      - SPARK_WORKER_CORES=2
+      - SPARK_WORKER_MEMORY=1g
+      - SPARK_WORKER_OPTS=-Dspark.worker.timeout=20
     depends_on:
       - spark-master
     volumes:
@@ -29,6 +35,10 @@ services:
     image: apache/spark:3.5.9-python3
     container_name: gamecon-spark-worker-2
     command: /opt/spark/bin/spark-class org.apache.spark.deploy.worker.Worker spark://spark-master:7077
+    environment:
+      - SPARK_WORKER_CORES=2
+      - SPARK_WORKER_MEMORY=1g
+      - SPARK_WORKER_OPTS=-Dspark.worker.timeout=20
     depends_on:
       - spark-master
     volumes:
@@ -41,6 +51,10 @@ services:
     image: apache/spark:3.5.9-python3
     container_name: gamecon-spark-worker-3
     command: /opt/spark/bin/spark-class org.apache.spark.deploy.worker.Worker spark://spark-master:7077
+    environment:
+      - SPARK_WORKER_CORES=2
+      - SPARK_WORKER_MEMORY=1g
+      - SPARK_WORKER_OPTS=-Dspark.worker.timeout=20
     depends_on:
       - spark-master
     volumes:
@@ -49,27 +63,26 @@ services:
     networks:
       - gamecon-net
 
-  spark-worker-4:
-    image: apache/spark:3.5.9-python3
-    container_name: gamecon-spark-worker-4
-    command: /opt/spark/bin/spark-class org.apache.spark.deploy.worker.Worker spark://spark-master:7077
-    depends_on:
-      - spark-master
+  spark-driver:
+    build:
+      context: .
+      dockerfile: Dockerfile.spark
+    container_name: gamecon-spark-driver
+    ports:
+      - "8090:8090"
     volumes:
       - ./src:/app
-      - ./datos:/datos
-    networks:
-      - gamecon-net
-
-  spark-worker-5:
-    image: apache/spark:3.5.9-python3
-    container_name: gamecon-spark-worker-5
-    command: /opt/spark/bin/spark-class org.apache.spark.deploy.worker.Worker spark://spark-master:7077
+    environment:
+      - SPARK_MASTER_URL=spark://spark-master:7077
+      - SPARK_MASTER_UI=http://spark-master:8080
+      - SPARK_PARTICIONES=12
+      - MONGO_URI=${MONGO_URI:-}
+      - MONGO_DB=${MONGO_DB:-bdgamecon}
     depends_on:
       - spark-master
-    volumes:
-      - ./src:/app
-      - ./datos:/datos
+      - spark-worker-1
+      - spark-worker-2
+      - spark-worker-3
     networks:
       - gamecon-net
 
@@ -168,10 +181,13 @@ services:
     volumes:
       - .:/app
     environment:
-      - MONGO_URI=mongodb+srv://cristobalcastro1_db_user:1234@cluster0.towey3r.mongodb.net/bdgamecon?retryWrites=true&w=majority
-      - MONGO_DB=bdgamecon
+      - MONGO_URI=${MONGO_URI:-}
+      - MONGO_DB=${MONGO_DB:-bdgamecon}
+      - SPARK_DRIVER_URL=http://spark-driver:8090
+      - SPARK_MASTER_UI=http://spark-master:8080
     depends_on:
       - spark-master
+      - spark-driver
       - mongo1
     networks:
       - gamecon-net

@@ -11,20 +11,22 @@ Sistema de recomendación de stands para convención de videojuegos, anime y có
   - 81 tags únicos en vocabulario normalizado.
   - 100 asistentes registrados con intereses declarados e interacciones registradas.
   - Índice multikey `idx_tags` sobre el campo `tags` para acelerar consultas.
-- **Motor de Recomendación (TF-IDF):** Implementado en Python y MongoDB Aggregation Pipelines (`src/recomendaciones.py`).
-- **Frontend Interactivo:** Streamlit (`app.py`), disponible tanto en local como en Docker.
+- **Motor de Recomendación (Similitud Coseno + TF-IDF en Spark):**
+  - El servicio `spark-driver` (`src/spark_driver.py`) precalcula vectores TF-IDF normalizados ($L_2$) en memoria distribuida y ejecuta el producto punto de coseno en Spark sobre 12 particiones repartidas entre los workers.
+  - Se mantiene también la versión de consulta directa en `src/recomendaciones.py` (MongoDB).
+- **Frontend Interactivo:** Streamlit (`app.py`), conectado en vivo al `spark-driver` (`:8090`), a Spark UI (`:8080`) y a MongoDB (`bdgamecon`).
 - **Clúster Distribuido (Docker Compose):**
-  - **Apache Spark 3.5:** 1 Master + 5 Workers con Web UI en tiempo real.
+  - **Apache Spark 3.5:** 1 Master + **3 Workers** (`spark-worker-1` al `3`) + `spark-driver`.
   - **MongoDB Replica Set:** 5 nodos locales configurados en el replica set `rs0` con elección automática de primario.
 
 ---
 
 ## 2. Puesta en Marcha (Un solo comando)
 
-Para levantar todo el entorno con Docker (Spark Master, 5 Workers, 5 nodos Mongo y Streamlit):
+Para levantar todo el entorno con Docker (Spark Master, 3 Workers, Spark Driver, 5 nodos Mongo y Streamlit):
 
 ```bash
-sudo docker compose up -d
+sudo docker compose up -d --build
 ```
 *(o usando el script `./iniciar_demo.sh`)*
 
@@ -32,7 +34,8 @@ sudo docker compose up -d
 | Servicio | URL / Puerto | Descripción |
 |---|---|---|
 | **Streamlit Web** | [http://localhost:8501](http://localhost:8501) | Buscador y recomendador interactivo |
-| **Spark Master UI** | [http://localhost:8080](http://localhost:8080) | Panel de control de Spark y estado de los 5 workers |
+| **Spark Master UI** | [http://localhost:8080](http://localhost:8080) | Panel de control de Spark y estado de los 3 workers |
+| **Spark Driver API** | [http://localhost:8090/health](http://localhost:8090/health) | Servicio PySpark que ejecuta las búsquedas por coseno |
 | **Spark Master Socket** | `spark://localhost:7077` | Puerto de conexión para jobs de Spark |
 | **Mongo Replica Set** | Puertos `27017` a `27021` | Nodos `mongo1` a `mongo5` (`rs0`) |
 
@@ -68,29 +71,30 @@ sudo docker compose up -d
 
 ## 4. Demostración de Apache Spark y Tolerancia a Fallos
 
-### Paso 1: Abrir la interfaz de Spark
-Abrir en el navegador [http://localhost:8080](http://localhost:8080). Se apreciará el Spark Master con sus **5 Workers vivos** (`worker-1` a `worker-5`).
+### Paso 1: Abrir las interfaces
+- **Streamlit:** [http://localhost:8501](http://localhost:8501) (la barra lateral muestra en vivo `3/3` workers activos).
+- **Spark Master UI:** [http://localhost:8080](http://localhost:8080) (muestra los 3 workers conectados y la aplicación `GameCon-Cosine-Search`).
 
-### Paso 2: Ejecutar el cálculo distribuido
-En una terminal, lanzar el script de prueba dentro del contenedor del Master:
+### Paso 2: Probar búsqueda y matar 1 worker (Tolerancia a fallos)
+Detén un worker en vivo:
+```bash
+sudo docker compose stop spark-worker-2
+```
+- En la barra lateral de Streamlit aparecerá `🔴 Worker 2: DEAD` (`2/3` vivos).
+- Si realizas una búsqueda en Streamlit, Spark redistribuye las particiones entre `worker-1` y `worker-3` y **la búsqueda sigue funcionando**.
 
+### Paso 3: Matar los 3 workers (Fallo real del buscador)
+Detén los workers restantes:
+```bash
+sudo docker compose stop spark-worker-1 spark-worker-3
+```
+- **Streamlit sigue en línea** (`0/3` workers en la barra lateral), pero **el buscador y recomendador muestran error** porque no quedan ejecutores de Spark disponibles para procesar el catálogo.
+- Al volver a levantar al menos uno (`sudo docker compose start spark-worker-1`), el buscador se recupera solo.
+
+*(Opcional) También puedes correr el script batch de demostración en consola:*
 ```bash
 sudo docker exec -it gamecon-spark-master /opt/spark/bin/spark-submit /app/spark_demo.py
 ```
-
-El script genera un dataset dividido en **20 particiones** repartidas entre los 5 workers y ejecuta cálculos continuos durante una ventana de 40 segundos.
-
-### Paso 3: Simular caída de workers en vivo
-Durante los 40 segundos de ejecución, abrir otra terminal y apagar uno o dos workers:
-
-```bash
-sudo docker stop gamecon-spark-worker-2
-sudo docker stop gamecon-spark-worker-4
-```
-
-### Paso 4: Evidencia
-1. En la Web UI (`http://localhost:8080`), los workers detenidos pasarán inmediatamente a estado **`DEAD`**.
-2. En la terminal donde corre el script, **el cálculo NO falla ni se interrumpe**: Spark detecta los nodos caídos, recupera el linaje de las particiones afectadas y las reasigna automáticamente a los workers restantes (`worker-1`, `worker-3`, `worker-5`).
 
 ---
 
